@@ -95,12 +95,12 @@ Command-line flags
   current and previous session logs under
   `${XDG_STATE_HOME:-$HOME/.local/state}/whiplash`.
 
-The wrapper enables automatic ATG startup when invoked with exactly
-`--backend x11`, `/usr/share/quickshell/atg/shell.qml` is readable, and `qs`
-is available. It prepends `/usr/share` to `XDG_CONFIG_DIRS` so Quickshell can
-resolve the installed config and appends `-s 'QT_QPA_PLATFORM=xcb qs -n -d -c atg'`.
-Edit the wrapper to change the ATG startup command. The example X11 profile
-lists the other services.
+ATG starts from the X11 autostart, not from the wrapper. The d77 defaults in
+[`app/Main.hs`](../app/Main.hs) start it when the config has no X11 autostart,
+and the example config's `[x11]` list ends with the same command, which puts
+`/usr/share` first in `XDG_CONFIG_DIRS` so Quickshell finds the installed
+config. Kantele replaces that entry with `kantele-shell start` when the X11
+shell is picked there, and removes it to turn ATG off.
 
 ATG's EWMH panel uses the `XDG_CURRENT_DESKTOP=whiplash` session value to select
 Quickshell's `PanelWindow`. Its strut comes from the bar height and top margin.
@@ -120,9 +120,8 @@ On X11 it clears inherited `WAYLAND_DISPLAY` and `WAYLAND_SOCKET` and sets
 `XDG_SESSION_TYPE=x11`. After backend initialization it installs bindings, registers
 workspaces, applies the initial layout, runs the selected TOML autostart and finally
 spawns the `-s` command. `-n` skips the TOML autostart and an explicit `-s`
-still runs. Passing extra arguments to the wrapper bypasses its automatic ATG launch.
-The Wayland defaults in [`app/Main.hs`](../app/Main.hs) start Utumno from the
-autostart hook.
+still runs. The d77 defaults in [`app/Main.hs`](../app/Main.hs) start Utumno
+from the Wayland autostart hook and ATG from the X11 one.
 
 ## Native X11 backend
 

@@ -26,7 +26,7 @@ d77Config backend =
     , keyboard = KeyboardSettings "pt" "" "" 25 600
     , touchpad = defaultTouchpad -- tap to click, tap-and-drag, as in wasp
     , keys = d77Keys backend
-    , startupHook = if backend == Wayland then d77Autostart else pure ()
+    , startupHook = if backend == Wayland then d77Autostart else d77X11Autostart
     , outputRules = []
     , windowRules = []
     , focusFollowsMouse = False
@@ -55,6 +55,17 @@ d77Autostart =
         ++ " timeout 330 \"wlopm --off '*'\" resume \"wlopm --on '*'\""
         ++ " before-sleep 'qsd77 -c utumno locker'"
     ]
+
+-- | ATG, the d77 shell for Xorg: what the X11 session starts when the config
+-- has no X11 autostart. A config that lists its own [x11] autostart starts
+-- ATG there (or `kantele-shell start`, so Kantele can turn it on and off).
+d77X11Autostart :: X ()
+d77X11Autostart = spawn atgCommand
+
+atgCommand :: String
+atgCommand =
+  "QT_QPA_PLATFORM=xcb XDG_CONFIG_DIRS=/usr/share:${XDG_CONFIG_DIRS:-/etc/xdg}"
+    ++ " qs -n -d -c atg"
 
 d77Keys :: Backend -> Config -> [((KeyMask, KeySym), X ())]
 d77Keys backend cfg =

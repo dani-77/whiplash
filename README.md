@@ -114,15 +114,17 @@ sudo make install
 | **Whiplash · X11** | `xsessions/whiplash-x11.desktop` | Xorg |
 
 Both entries call the [session script](data/whiplash-session), installed as
-`/usr/bin/whiplash-session`. The X11 entry passes `--backend x11`. When the
-system ATG configuration and `qs` are available, the script starts ATG via
-`-s 'QT_QPA_PLATFORM=xcb qs -n -d -c atg'`. ATG versions with EWMH panel
-support reserve their own space in a Whiplash session. For a bar that supplies
-no strut, set `WHIPLASH_X11_RESERVE_TOP` in the session environment to add a
+`/usr/bin/whiplash-session`. The X11 entry passes `--backend x11`. The X11
+session starts ATG from its autostart: the built-in default does, and so does
+the last entry of the example config's `[x11]` list. Remove that entry to run
+without ATG, or let [Kantele](https://github.com/dani-77/kantele) handle it:
+picking the X11 shell there replaces the entry with `kantele-shell start`, and
+choosing none turns ATG off. If your own config has an `[x11]` autostart list,
+add the ATG line from the example to it. ATG versions with EWMH panel support
+reserve their own space in a Whiplash session. For a bar that supplies no
+strut, set `WHIPLASH_X11_RESERVE_TOP` in the session environment to add a
 manual inset.
 An EWMH top reservation and this value combine by taking the larger one.
-Edit the session script to change the automatic ATG launch. The rest of your
-autostart list lives in `config.toml`.
 
 ### Touchpad on X11
 

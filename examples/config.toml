@@ -186,8 +186,10 @@ click_method = "default"      # default, button-areas or clickfinger
 "Mod+Shift+8" = "move-to-workspace 8"
 "Mod+Shift+9" = "move-to-workspace 9"
 
-# The X11 login entry starts ATG. This list replaces the common autostart on
-# X11, so Wayland wallpaper and idle commands do not run in the Xorg session.
+# This list replaces the common autostart on X11, so Wayland wallpaper and
+# idle commands do not run in the Xorg session. The last entry starts ATG, the
+# X11 shell; picking the X11 shell in Kantele swaps it for
+# `kantele-shell start`, and choosing none there turns ATG off.
 [x11]
 autostart = [
   "dunst",
@@ -196,6 +198,7 @@ autostart = [
   "udiskie -a",
   "brightnessctl set 50%",
   "/usr/libexec/polkit-mate-authentication-agent-1",
+  "QT_QPA_PLATFORM=xcb XDG_CONFIG_DIRS=/usr/share:${XDG_CONFIG_DIRS:-/etc/xdg} qs -n -d -c atg",
 ]
 
 # Use the common bindings with these X11-specific commands. Set an entry to

@@ -247,6 +247,9 @@ struct wh_view {
 	struct wlr_scene_tree *surface_tree;
 	struct wlr_scene_rect *border[4];
 	int x, y, width, height;
+	/* Only this part of the frame is drawn (layout coordinates). */
+	bool clipped;
+	struct wlr_box clip;
 	enum wh_view_mode mode;
 	struct wl_listener map;
 	struct wl_listener unmap;
@@ -432,6 +435,36 @@ static void view_paint_border(struct wh_view *view, bool focused) {
 	}
 }
 
+/* Crop the window's surfaces to view->clip, so a column scrolled half off
+ * its screen is not drawn on the next one. The clip is given in the root
+ * surface's coordinates. An xdg window's scene tree also holds its popups,
+ * which must stay whole: crop only its first child, the surface tree
+ * wlr_scene_xdg_surface_create made before any popup. */
+static void view_apply_surface_clip(struct wh_view *view) {
+	if (!view->surface_tree) {
+		return;
+	}
+	struct wlr_scene_node *node = &view->surface_tree->node;
+	int ox = 0, oy = 0;
+	if (view->xdg_toplevel) {
+		if (wl_list_empty(&view->surface_tree->children)) {
+			return;
+		}
+		node = wl_container_of(view->surface_tree->children.next, node, link);
+		/* The window geometry skips client-side shadows. */
+		ox = view->xdg_toplevel->base->geometry.x;
+		oy = view->xdg_toplevel->base->geometry.y;
+	}
+	if (!view->clipped) {
+		wlr_scene_subsurface_tree_set_clip(node, NULL);
+		return;
+	}
+	int bw = view_border(view);
+	struct wlr_box box = {view->clip.x - view->x - bw + ox, view->clip.y - view->y - bw + oy,
+		view->clip.width, view->clip.height};
+	wlr_scene_subsurface_tree_set_clip(node, &box);
+}
+
 /* Lay the border rects and the surface out inside a width x height frame. */
 static void view_apply_frame(struct wh_view *view) {
 	int bw = view_border(view);
@@ -446,17 +479,27 @@ static void view_apply_frame(struct wh_view *view) {
 		}
 		return;
 	}
-	wlr_scene_rect_set_size(view->border[0], w, bw);           /* top */
-	wlr_scene_node_set_position(&view->border[0]->node, 0, 0);
-	wlr_scene_rect_set_size(view->border[1], w, bw);           /* bottom */
-	wlr_scene_node_set_position(&view->border[1]->node, 0, h - bw);
-	wlr_scene_rect_set_size(view->border[2], bw, h - 2 * bw);  /* left */
-	wlr_scene_node_set_position(&view->border[2]->node, 0, bw);
-	wlr_scene_rect_set_size(view->border[3], bw, h - 2 * bw);  /* right */
-	wlr_scene_node_set_position(&view->border[3]->node, w - bw, bw);
+	struct wlr_box borders[4] = {
+		{0, 0, w, bw},              /* top */
+		{0, h - bw, w, bw},         /* bottom */
+		{0, bw, bw, h - 2 * bw},    /* left */
+		{w - bw, bw, bw, h - 2 * bw}, /* right */
+	};
+	/* The clip in frame coordinates. */
+	struct wlr_box local = {view->clip.x - view->x, view->clip.y - view->y,
+		view->clip.width, view->clip.height};
+	for (int i = 0; i < 4; i++) {
+		struct wlr_box b = borders[i];
+		if (view->clipped && !wlr_box_intersection(&b, &borders[i], &local)) {
+			b = (struct wlr_box){0, 0, 0, 0};
+		}
+		wlr_scene_rect_set_size(view->border[i], b.width, b.height);
+		wlr_scene_node_set_position(&view->border[i]->node, b.x, b.y);
+	}
 	if (view->surface_tree) {
 		wlr_scene_node_set_position(&view->surface_tree->node, bw, bw);
 	}
+	view_apply_surface_clip(view);
 }
 
 /* ---- per-kind view helpers (xdg or X11) --------------------------------- */
@@ -1503,6 +1546,10 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data) {
 			WLR_EDGE_TOP | WLR_EDGE_BOTTOM | WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
 		wlr_xdg_toplevel_set_size(view->xdg_toplevel, 0, 0);
 	}
+	/* The clip follows the window geometry, which a commit may move. */
+	if (view->clipped) {
+		view_apply_surface_clip(view);
+	}
 }
 
 static void xdg_toplevel_destroy(struct wl_listener *listener, void *data) {
@@ -2407,6 +2454,25 @@ void wh_view_set_visible(wh_view_id id, int visible) {
 	if (view) {
 		wlr_scene_node_set_enabled(&view->container->node, visible != 0);
 	}
+}
+
+void wh_view_set_clip(wh_view_id id, int x, int y, int width, int height) {
+	if (backend == WH_BACKEND_X11) {
+		wh_x11_set_clip(id, x, y, width, height);
+		return;
+	}
+	struct wh_view *view = view_by_id(id);
+	if (!view) {
+		return;
+	}
+	bool clipped = width > 0 && height > 0;
+	struct wlr_box clip = {x, y, clipped ? width : 0, clipped ? height : 0};
+	if (clipped == view->clipped && (!clipped || wlr_box_equal(&clip, &view->clip))) {
+		return;
+	}
+	view->clipped = clipped;
+	view->clip = clip;
+	view_apply_frame(view);
 }
 
 void wh_view_focus(wh_view_id id) {

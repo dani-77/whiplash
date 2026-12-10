@@ -21,7 +21,7 @@ d77Config backend =
     , focusedBorderColor = 0xaa96daff -- d77 lilac
     , normalBorderColor = 0x3b3b4fff
     , gaps = 4
-    , layouts = [tall, wide, full]
+    , layouts = [tall, wide, full, scroll]
     , workspaceTags = [1 .. 9]
     , keyboard = KeyboardSettings "pt" "" "" 25 600
     , touchpad = defaultTouchpad -- tap to click, tap-and-drag, as in wasp
@@ -32,6 +32,8 @@ d77Config backend =
     , focusFollowsMouse = False
     , scratchpads = []
     , gestures = []
+    , scrollWidths = [1 / 3, 1 / 2, 2 / 3]
+    , scrollDefaultWidth = 1 / 2
     }
 
 -- | Same session services as wasp's autostart, plus the Utumno shell.
@@ -97,6 +99,9 @@ d77Keys backend cfg =
     ((m, xK 't'), jumpToLayout "Tall")
   , ((m, xK 'w'), jumpToLayout "Wide")
   , ((m, xK 'm'), jumpToLayout "Full")
+  , ((m, xK 'c'), jumpToLayout "Scroll")
+  , ((m, xK 'r'), cycleWidth)
+  , ((m, xK 'f'), maximizeColumn)
   , ((m, xK_space), nextLayout)
   , ((m .|. shiftMask, xK_space), toggleFloat)
   , ((m, xK 'e'), toggleFullscreen)

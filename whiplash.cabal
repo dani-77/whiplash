@@ -52,6 +52,7 @@ library
     , xcb
     , xcb-icccm
     , xcb-randr
+    , xcb-shape
     , xcb-xinput
 
 executable whiplash

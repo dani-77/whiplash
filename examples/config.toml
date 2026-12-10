@@ -22,8 +22,10 @@ gaps = 4
 # Hovering a window focuses it (it is not raised; clicking still raises).
 focus_follows_mouse = false
 
-# Layouts in the order Mod+space cycles through: tall, wide, full.
-layouts = ["tall", "wide", "full"]
+# Layouts in the order Mod+space cycles through: tall, wide, full, scroll.
+# scroll is niri's scrolling layout: full-height columns on a strip that
+# scrolls to keep the focused one in view (Mod+j/k move between columns).
+layouts = ["tall", "wide", "full", "scroll"]
 
 # Number of workspaces (1-9). Changing it needs a restart.
 workspaces = 9
@@ -54,6 +56,12 @@ autostart = [
 #
 # [outputs."HDMI-A-1"]
 # position = [1920, 0]
+
+# Scroll layout: a new column's width and the widths cycle-width steps
+# through, as fractions of the screen's width.
+[scroller]
+default_width = 0.5
+widths = [0.333, 0.5, 0.667]
 
 [keyboard]
 layout = "pt"
@@ -110,7 +118,9 @@ click_method = "default"      # default, button-areas or clickfinger
 # workspace <n>, move-to-workspace <n>, workspace-previous, layout <name>,
 # next-layout, master-ratio <+/-step>, toggle-float, fullscreen,
 # focus-screen next|prev, move-to-screen next|prev,
-# toggle-scratchpad <name>, workspace-next, workspace-prev (wrapping).
+# toggle-scratchpad <name>, workspace-next, workspace-prev (wrapping),
+# cycle-width, maximize-column (scroll layout; master-ratio there resizes the
+# focused column).
 #
 # Keys: a single character ("j", "1", ",") or an xkb key name ("Return",
 # "space", "Tab", "Print", "XF86AudioMute", ...). Modifiers: Mod, Alt, Super,
@@ -150,6 +160,9 @@ click_method = "default"      # default, button-areas or clickfinger
 "Mod+t" = "layout tall"
 "Mod+w" = "layout wide"
 "Mod+m" = "layout full"
+"Mod+c" = "layout scroll"
+"Mod+r" = "cycle-width"
+"Mod+f" = "maximize-column"
 "Mod+space" = "next-layout"
 "Mod+Shift+space" = "toggle-float"
 "Mod+e" = "fullscreen"

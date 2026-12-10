@@ -16,8 +16,13 @@ The name comes from Metallica's *Whiplash*.
 
 ## Features
 
-- **Three layouts**, switchable per workspace: `tall` (master on the left, the rest
-  stacked on the right), `wide` (master on top), and `full` (one window at a time).
+- **Four layouts**, switchable per workspace: `tall` (master on the left, the rest
+  stacked on the right), `wide` (master on top), `full` (one window at a time), and
+  `scroll`, the scrolling "paper" layout of niri and PaperWM: every window is a
+  full-height column on a strip that scrolls to keep the focused one in view, and new
+  windows open right after the focused one. Each column has its own width:
+  `Mod` + `R` steps it through the `[scroller]` widths, `Mod` + `F` makes it as wide
+  as the screen and back, and `Mod` + `H` / `L` shrink and grow it.
 - **One config file** (`~/.config/whiplash/config.toml`) for keybindings, colors,
   gaps and autostart. Save it to reload settings and bindings. Whiplash keeps the last
   working config if a save contains an error.
@@ -215,8 +220,10 @@ just a line in `config.toml`, so rebind anything to anything.
 | `Mod` + `J` / `K` | Move focus to the next / previous window |
 | `Mod` + `Shift` + `J` / `K` | Swap the focused window with the next / previous one |
 | `Mod` + `Return` | Swap the focused window with the master |
-| `Mod` + `H` / `L` | Shrink / grow the master area |
-| `Mod` + `T` / `W` / `M` | Switch layout: tall / wide / full |
+| `Mod` + `H` / `L` | Shrink / grow the master area (scroll layout: the focused column) |
+| `Mod` + `T` / `W` / `M` / `C` | Switch layout: tall / wide / full / scroll |
+| `Mod` + `R` | Scroll layout: next column width |
+| `Mod` + `F` | Scroll layout: column as wide as the screen, and back |
 | `Mod` + `Space` | Cycle through layouts |
 | `Mod` + `Shift` + `Space` | Float / tile the focused window |
 | `Mod` + `E` | Fullscreen the focused window |
@@ -242,7 +249,7 @@ terminal = "foot"
 mod = "Super"            # Alt, Super, Ctrl or Shift
 gaps = 4
 focus_follows_mouse = true   # point at a window to focus it
-layouts = ["tall", "wide", "full"]
+layouts = ["tall", "wide", "full", "scroll"]
 border = { width = 2, focused = "#aa96da", normal = "#3b3b4f" }
 
 # Started once at login

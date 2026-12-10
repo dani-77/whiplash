@@ -138,6 +138,22 @@ Haskell and refreshes the grabs on keymap changes and TOML reload.
   Wayland. RandR notifications and root configure events refresh the layout.
   Servers without RandR 1.5 or active monitor objects use the X screen
   rectangle. Configure native X11 displays with `xrandr` or an equivalent tool.
+- **Monitor hotplug and `[outputs]`.** An X server leaves a newly plugged monitor
+  off, while wlroots turns it on, so the X11 backend does what Wayland does.
+  It keeps the list of connected outputs and acts only when an RRNotify
+  OutputChange reports a real change in the connection, so a monitor turned off by
+  hand (`xrandr --off`) stays off:
+  - A newly connected output without a CRTC gets a free CRTC and its preferred mode
+    (the first in its mode list). It goes to its `[outputs]` position, or right of
+    the active CRTCs.
+  - An unplugged output that still drives a CRTC is turned off.
+  - At start and on every reload, `[outputs]` positions move the active CRTCs
+    (`wh_output_rules_apply`, which `Run.hs` now calls on both backends).
+
+  Changes follow xrandr's order under a server grab: CRTCs being turned off first,
+  then the screen grown to hold old and new places, then the CRTC moves, then the
+  screen shrunk to fit. A layout bigger than the screen's maximum size is refused
+  with a log line. Scale has no X11 equivalent and is ignored.
 - **Workspaces and work area.** The C backend maps Haskell workspace tags to
   zero-based EWMH desktops. It publishes the workspace count, names, current desktop
   and work areas. A `_NET_CURRENT_DESKTOP` client message becomes the same workspace

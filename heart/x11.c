@@ -118,6 +118,11 @@ static struct {
 	uint8_t randr_event;
 	struct x11_output *outputs;
 	int output_count;
+	/* Outputs last seen connected: only a real plug or unplug turns one on
+	 * or off, so an output turned off by hand (xrandr --off) stays off. */
+	xcb_randr_output_t *connected;
+	int connected_count;
+	double mm_per_pixel;
 	int border_width;
 	uint32_t focused_border, normal_border;
 } x11;
@@ -342,6 +347,288 @@ static bool update_monitors(void) {
 	return true;
 }
 
+/* ---- monitor hotplug ----------------------------------------------------
+ * Wayland turns a monitor on as soon as it is plugged in; an X server
+ * leaves it off until something runs xrandr. To behave the same, a newly
+ * connected output gets its preferred mode, at its [outputs] position or
+ * right of the others, and an unplugged one is turned off. [outputs]
+ * positions also apply to outputs already on (at start and on reload).
+ * Scale has no X11 equivalent and is ignored here. */
+
+struct crtc_plan {
+	xcb_randr_crtc_t crtc;
+	xcb_randr_mode_t mode;
+	uint16_t rotation;
+	xcb_randr_output_t *outputs;
+	int output_count;
+	struct x11_rect old, now;
+	bool was_active, active;
+};
+
+static struct crtc_plan *plan_for(struct crtc_plan *plans, int count, xcb_randr_crtc_t crtc) {
+	for (int i = 0; i < count; i++) {
+		if (plans[i].crtc == crtc) {
+			return &plans[i];
+		}
+	}
+	return NULL;
+}
+
+/* The smallest screen holding every rectangle given. */
+static void grow_bbox(int *w, int *h, struct x11_rect r) {
+	if (r.x + r.width > *w) {
+		*w = r.x + r.width;
+	}
+	if (r.y + r.height > *h) {
+		*h = r.y + r.height;
+	}
+}
+
+static void set_screen_size(int w, int h) {
+	if (w == x11.width && h == x11.height) {
+		return;
+	}
+	xcb_randr_set_screen_size(x11.connection, x11.root, w, h,
+		(uint32_t)(w * x11.mm_per_pixel + 0.5), (uint32_t)(h * x11.mm_per_pixel + 0.5));
+	x11.width = w;
+	x11.height = h;
+}
+
+static void apply_crtc(const struct crtc_plan *p, xcb_timestamp_t config_time) {
+	xcb_randr_set_crtc_config_reply_t *reply = xcb_randr_set_crtc_config_reply(x11.connection,
+		xcb_randr_set_crtc_config(x11.connection, p->crtc, XCB_CURRENT_TIME, config_time,
+			p->active ? p->now.x : 0, p->active ? p->now.y : 0, p->active ? p->mode : XCB_NONE,
+			p->rotation, p->active ? p->output_count : 0, p->outputs), NULL);
+	if (!reply || reply->status != XCB_RANDR_SET_CONFIG_SUCCESS) {
+		fprintf(stderr, "whiplash: could not reconfigure CRTC %u\n", p->crtc);
+	}
+	free(reply);
+}
+
+/* Turn off outputs that are no longer connected, put the [outputs]
+ * positions in place, and turn on @plugged (XCB_NONE for none). */
+static void apply_output_layout(xcb_randr_output_t plugged) {
+	xcb_randr_get_screen_resources_current_reply_t *res =
+		xcb_randr_get_screen_resources_current_reply(x11.connection,
+			xcb_randr_get_screen_resources_current(x11.connection, x11.root), NULL);
+	if (!res) {
+		return;
+	}
+	int ncrtcs = xcb_randr_get_screen_resources_current_crtcs_length(res);
+	xcb_randr_crtc_t *crtcs = xcb_randr_get_screen_resources_current_crtcs(res);
+	struct crtc_plan *plans = calloc(ncrtcs ? ncrtcs : 1, sizeof(*plans));
+	for (int i = 0; i < ncrtcs; i++) {
+		struct crtc_plan *p = &plans[i];
+		p->crtc = crtcs[i];
+		p->rotation = XCB_RANDR_ROTATION_ROTATE_0;
+		xcb_randr_get_crtc_info_reply_t *info = xcb_randr_get_crtc_info_reply(x11.connection,
+			xcb_randr_get_crtc_info(x11.connection, crtcs[i], res->config_timestamp), NULL);
+		if (!info) {
+			continue;
+		}
+		p->was_active = p->active = info->mode != XCB_NONE;
+		p->mode = info->mode;
+		p->rotation = info->rotation;
+		p->old = p->now = (struct x11_rect){info->x, info->y, info->width, info->height};
+		p->output_count = xcb_randr_get_crtc_info_outputs_length(info);
+		p->outputs = calloc(p->output_count ? p->output_count : 1, sizeof(*p->outputs));
+		memcpy(p->outputs, xcb_randr_get_crtc_info_outputs(info),
+			p->output_count * sizeof(*p->outputs));
+		free(info);
+	}
+
+	int nout = xcb_randr_get_screen_resources_current_outputs_length(res);
+	xcb_randr_output_t *outs = xcb_randr_get_screen_resources_current_outputs(res);
+	xcb_randr_get_output_info_reply_t *added = NULL;
+	char *added_name = NULL;
+	for (int i = 0; i < nout; i++) {
+		xcb_randr_get_output_info_reply_t *oi = xcb_randr_get_output_info_reply(x11.connection,
+			xcb_randr_get_output_info(x11.connection, outs[i], res->config_timestamp), NULL);
+		if (!oi) {
+			continue;
+		}
+		char *name = strndup((const char *)xcb_randr_get_output_info_name(oi),
+			xcb_randr_get_output_info_name_length(oi));
+		struct crtc_plan *p = oi->crtc ? plan_for(plans, ncrtcs, oi->crtc) : NULL;
+		int rx, ry;
+		if (p && oi->connection != XCB_RANDR_CONNECTION_CONNECTED) {
+			p->active = false;
+		} else if (p && p->active && name && wh_output_rule_position(name, &rx, &ry)) {
+			p->now.x = rx;
+			p->now.y = ry;
+		}
+		if (outs[i] == plugged && !oi->crtc && oi->connection == XCB_RANDR_CONNECTION_CONNECTED
+				&& !added) {
+			added = oi;
+			added_name = name;
+			continue;
+		}
+		free(name);
+		free(oi);
+	}
+
+	if (added) {
+		/* A free CRTC this output can use, and its preferred mode. */
+		struct crtc_plan *p = NULL;
+		xcb_randr_crtc_t *possible = xcb_randr_get_output_info_crtcs(added);
+		for (int i = 0; !p && i < xcb_randr_get_output_info_crtcs_length(added); i++) {
+			struct crtc_plan *c = plan_for(plans, ncrtcs, possible[i]);
+			if (c && !c->was_active && !c->active) {
+				p = c;
+			}
+		}
+		xcb_randr_mode_t *modes = xcb_randr_get_output_info_modes(added);
+		xcb_randr_mode_info_t *infos = xcb_randr_get_screen_resources_current_modes(res);
+		int ninfos = xcb_randr_get_screen_resources_current_modes_length(res);
+		xcb_randr_mode_info_t *mode = NULL;
+		for (int i = 0; xcb_randr_get_output_info_modes_length(added) > 0 && i < ninfos; i++) {
+			if (infos[i].id == modes[0]) { /* preferred modes come first */
+				mode = &infos[i];
+			}
+		}
+		if (p && mode) {
+			int x = 0, y = 0;
+			if (!added_name || !wh_output_rule_position(added_name, &x, &y)) {
+				for (int i = 0; i < ncrtcs; i++) {
+					if (plans[i].active && plans[i].now.x + plans[i].now.width > x) {
+						x = plans[i].now.x + plans[i].now.width;
+					}
+				}
+			}
+			free(p->outputs);
+			p->outputs = malloc(sizeof(*p->outputs));
+			p->outputs[0] = plugged;
+			p->output_count = 1;
+			p->mode = mode->id;
+			p->rotation = XCB_RANDR_ROTATION_ROTATE_0;
+			p->now = (struct x11_rect){x, y, mode->width, mode->height};
+			p->active = true;
+			fprintf(stderr, "whiplash: turning on %s at %dx%d+%d+%d\n",
+				added_name ? added_name : "output", mode->width, mode->height, x, y);
+		} else {
+			fprintf(stderr, "whiplash: no free CRTC or mode for %s\n",
+				added_name ? added_name : "the new output");
+		}
+		free(added_name);
+		free(added);
+	}
+
+	/* While changing, the screen must hold every CRTC, old and new places. */
+	int w1 = 0, h1 = 0, w2 = 0, h2 = 0;
+	bool any = false;
+	for (int i = 0; i < ncrtcs; i++) {
+		if (plans[i].active) {
+			grow_bbox(&w1, &h1, plans[i].now);
+			grow_bbox(&w2, &h2, plans[i].now);
+			any = true;
+			if (plans[i].was_active) {
+				grow_bbox(&w1, &h1, plans[i].old);
+			}
+		}
+	}
+	xcb_randr_get_screen_size_range_reply_t *range = xcb_randr_get_screen_size_range_reply(
+		x11.connection, xcb_randr_get_screen_size_range(x11.connection, x11.root), NULL);
+	bool fits = range && w1 <= range->max_width && h1 <= range->max_height;
+	if (range && any && fits) {
+		if (w2 < range->min_width) w2 = range->min_width;
+		if (h2 < range->min_height) h2 = range->min_height;
+		if (w1 < w2) w1 = w2;
+		if (h1 < h2) h1 = h2;
+		xcb_grab_server(x11.connection);
+		for (int i = 0; i < ncrtcs; i++) {
+			if (plans[i].was_active && !plans[i].active) {
+				apply_crtc(&plans[i], res->config_timestamp);
+			}
+		}
+		set_screen_size(w1, h1);
+		for (int i = 0; i < ncrtcs; i++) {
+			struct crtc_plan *p = &plans[i];
+			if (p->active && (!p->was_active || !same_rect(p->old, p->now))) {
+				apply_crtc(p, res->config_timestamp);
+			}
+		}
+		set_screen_size(w2, h2);
+		xcb_ungrab_server(x11.connection);
+		xcb_flush(x11.connection);
+	} else if (range && !fits) {
+		fprintf(stderr, "whiplash: monitors need %dx%d, more than the X screen's %dx%d\n",
+			w1, h1, range->max_width, range->max_height);
+	}
+	free(range);
+	for (int i = 0; i < ncrtcs; i++) {
+		free(plans[i].outputs);
+	}
+	free(plans);
+	free(res);
+}
+
+static bool was_connected(xcb_randr_output_t output) {
+	for (int i = 0; i < x11.connected_count; i++) {
+		if (x11.connected[i] == output) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void remember_connected(xcb_randr_output_t output, bool on) {
+	if (on && !was_connected(output)) {
+		xcb_randr_output_t *list = realloc(x11.connected,
+			(x11.connected_count + 1) * sizeof(*list));
+		if (list) {
+			x11.connected = list;
+			x11.connected[x11.connected_count++] = output;
+		}
+	} else if (!on) {
+		for (int i = 0; i < x11.connected_count; i++) {
+			if (x11.connected[i] == output) {
+				x11.connected[i] = x11.connected[--x11.connected_count];
+				break;
+			}
+		}
+	}
+}
+
+static void init_connected(void) {
+	xcb_randr_get_screen_resources_current_reply_t *res =
+		xcb_randr_get_screen_resources_current_reply(x11.connection,
+			xcb_randr_get_screen_resources_current(x11.connection, x11.root), NULL);
+	if (!res) {
+		return;
+	}
+	int n = xcb_randr_get_screen_resources_current_outputs_length(res);
+	xcb_randr_output_t *outs = xcb_randr_get_screen_resources_current_outputs(res);
+	for (int i = 0; i < n; i++) {
+		xcb_randr_get_output_info_reply_t *oi = xcb_randr_get_output_info_reply(x11.connection,
+			xcb_randr_get_output_info(x11.connection, outs[i], res->config_timestamp), NULL);
+		if (oi && oi->connection == XCB_RANDR_CONNECTION_CONNECTED) {
+			remember_connected(outs[i], true);
+		}
+		free(oi);
+	}
+	free(res);
+}
+
+/* A monitor was plugged in or out. */
+static void output_change(const xcb_randr_output_change_t *oc) {
+	bool now = oc->connection == XCB_RANDR_CONNECTION_CONNECTED;
+	if (now == was_connected(oc->output)) {
+		return;
+	}
+	remember_connected(oc->output, now);
+	if (now && oc->crtc == XCB_NONE) {
+		apply_output_layout(oc->output);
+	} else if (!now && oc->crtc != XCB_NONE) {
+		apply_output_layout(XCB_NONE);
+	}
+}
+
+void wh_x11_apply_output_rules(void) {
+	if (x11.connection && x11.randr_event) {
+		apply_output_layout(XCB_NONE);
+	}
+}
+
 static void init_randr(void) {
 	const xcb_query_extension_reply_t *ext = xcb_get_extension_data(x11.connection, &xcb_randr_id);
 	if (!ext || !ext->present) {
@@ -360,6 +647,9 @@ static void init_randr(void) {
 		xcb_randr_select_input_checked(x11.connection, x11.root, mask));
 	if (!error) {
 		x11.randr_event = ext->first_event;
+		init_connected();
+		/* Like Wayland at start: [outputs] positions, unplugged ones off. */
+		apply_output_layout(XCB_NONE);
 		update_monitors();
 	}
 	free(error);
@@ -1053,6 +1343,11 @@ static void dispatch(xcb_generic_event_t *event) {
 	uint8_t type = event->response_type & 0x7f;
 	if (x11.randr_event && (type == x11.randr_event + XCB_RANDR_SCREEN_CHANGE_NOTIFY ||
 			type == x11.randr_event + XCB_RANDR_NOTIFY)) {
+		const xcb_randr_notify_event_t *notify = (const void *)event;
+		if (type == x11.randr_event + XCB_RANDR_NOTIFY &&
+				notify->subCode == XCB_RANDR_NOTIFY_OUTPUT_CHANGE) {
+			output_change(&notify->u.oc);
+		}
 		refresh_outputs();
 		return;
 	}
@@ -1216,6 +1511,8 @@ int wh_x11_init(struct wl_display *display, struct wh_x11_callbacks callbacks) {
 	x11.root = screens.data->root;
 	x11.width = screens.data->width_in_pixels;
 	x11.height = screens.data->height_in_pixels;
+	x11.mm_per_pixel = screens.data->width_in_pixels
+		? (double)screens.data->width_in_millimeters / screens.data->width_in_pixels : 0.2646;
 	x11.reserve_top = read_reserve_top();
 
 	uint32_t mask = XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT |
@@ -1290,6 +1587,9 @@ void wh_x11_shutdown(void) {
 		free(x11.workspaces[i].name);
 	}
 	free(x11.workspaces);
+	free(x11.connected);
+	x11.connected = NULL;
+	x11.connected_count = 0;
 	while (x11.views) {
 		struct x11_view *view = x11.views;
 		x11.views = view->next;

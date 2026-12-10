@@ -64,8 +64,13 @@ The name comes from Metallica's *Whiplash*.
   wdisplays, and warm the colors at night with wlsunset or gammastep.
 - **Runs your existing Linux apps**, X11 ones included, through XWayland.
 
-On X11, Whiplash detects monitors through RandR 1.5. Use `xrandr` to configure
-their layout. ATG can switch workspaces and show the active workspace. With the
+On X11, Whiplash detects monitors through RandR 1.5 and, as on Wayland, turns a
+monitor on when you plug it in: at its preferred mode, at its `[outputs]` position
+or right of the others. It turns a monitor off when you unplug it. `[outputs]`
+positions apply on X11 too, but scale is Wayland only, and X11 names connectors its
+own way (`xrandr` lists them; an HDMI port can be `HDMI-A-0` on X11 and `HDMI-A-1`
+on Wayland). Use `xrandr` for anything else. A monitor you turn off by hand stays
+off until you plug it in again. ATG can switch workspaces and show the active workspace. With the
 Whiplash workspace hints, ATG also dims empty inactive workspaces and marks
 urgent workspaces in red.
 

@@ -23,7 +23,7 @@ src/Whiplash/
   Heart.hs      FFI bindings to heart.h, nothing else.
   StackSet.hs   Pure xmonad-like model: workspaces (zippers), screens,
                 focus, greedy view, shift. No IO.
-  Layout.hs     Pure layouts: tall, wide, full.
+  Layout.hs     Pure layouts: tall, wide, full, scroll.
   Core.hs       Config, the X monad, refresh (places every window on every
                 screen), actions (spawn, kill, float, fullscreen, ...).
   Keys.hs       Modifier masks and keysyms.
@@ -347,6 +347,38 @@ is on, keeping its offset from that screen's corner, or centred when it is on no
 (its monitor went away), and then fitted inside. Dropping a float on another screen
 (`floatMoved`, at the end of a drag) moves it to the workspace shown there, as in
 xmonad, so it doesn't jump back. Dragging can't be driven headless.
+
+### The scrolling layout
+
+`scroll` (niri's and PaperWM's "paper" layout, like spitfire's `scroller`) lays every
+tiled window out as a full-height column, side by side on a strip that can be wider
+than the screen. A layout is still a pure function, but it receives a `LayoutInput`
+(master ratio, the focused window, each column's width, the last scroll offset) and
+returns the new offset with the rectangles. `refresh` keeps the offset per workspace
+in `scrollOffsets`. The strip scrolls only as far as needed to show the focused
+column whole (niri's `center-focused-column "never"`) and goes back to 0 when
+everything fits. Column widths are fractions of the area: `columnWidths` holds the
+ones changed with `cycle-width`, `maximize-column` or `master-ratio`, and every other
+column gets `[scroller] default_width`. Layouts with `layoutScrolls` set get new
+windows after the focused one (`StackSet.insertWith`), not above it as in xmonad.
+
+Columns can lie partly or wholly off their screen, and nothing in wlroots stops a
+window from being drawn on the neighbouring monitor. `refresh` compares each tiled
+rectangle with the screen's usable area. A column that lies completely outside is
+hidden but still placed, so it keeps its size when it scrolls back in. A column that
+lies partly outside gets `wh_view_set_clip`, the visible part in layout coordinates:
+
+- **Wayland** crops the border rects and calls `wlr_scene_subsurface_tree_set_clip` on
+  the window's surface tree, which also limits input. For xdg windows that is the first
+  child of the xdg scene tree, so popups, also children of that tree, stay whole. The
+  clip is given in root surface coordinates, so it adds the xdg geometry offset
+  (client-side shadows) and is applied again when a commit moves it.
+- **X11** sets a SHAPE bounding region (xcb-shape) relative to the inside of the
+  border. That region also limits input. It is cleared when a window is unmanaged
+  without being destroyed, so a remapped client comes back whole.
+
+Moving between columns uses the usual `focus-up`/`focus-down` and `swap-up`/`swap-down`.
+There's no animation: the strip jumps to its new position.
 
 ### Occupied workspaces: `d77-workspaces-$WAYLAND_DISPLAY`
 

@@ -27,6 +27,9 @@ module Whiplash.Core
   , nextLayout
   , jumpToLayout
   , incRatio
+  , cycleWidth
+  , maximizeColumn
+  , insertNew
   , toggleFloat
   , toggleFullscreen
   , setFullscreen
@@ -112,6 +115,8 @@ data Config = Config
   , focusFollowsMouse :: Bool -- ^ hovering a window focuses it (no raise)
   , scratchpads :: [(String, Scratchpad)] -- ^ by slot name
   , gestures :: [((Int, Int), X ())] -- ^ (fingers, direction 0-3: left right up down)
+  , scrollWidths :: [Double] -- ^ column widths cycle-width steps through (fractions)
+  , scrollDefaultWidth :: Double -- ^ a new column's width in the scrolling layout
   }
 
 -- | A named scratchpad slot: a floating window shown and hidden with one
@@ -145,6 +150,9 @@ data WState = WState
   , scratch :: M.Map String H.ViewId -- ^ slot name -> its window, shown or hidden
   , urgent :: S.Set H.ViewId -- ^ windows asking for attention, until focused
   , published :: String -- ^ last contents of 'workspacesFile', to skip rewrites
+  , columnWidths :: M.Map H.ViewId Double -- ^ scrolling layout: widths set by hand
+  , widthBeforeMax :: M.Map H.ViewId Double -- ^ what maximize-column goes back to
+  , scrollOffsets :: M.Map Int Int -- ^ scrolling layout: per workspace, how far scrolled
   }
 
 -- | The config can change at runtime (hot reload), so it lives in an
@@ -178,6 +186,9 @@ modifyState f = asks xState >>= io . flip modifyIORef' f
 windows :: (W.StackSet Int H.ViewId -> W.StackSet Int H.ViewId) -> X ()
 windows f = modifyState (\s -> s {windowSet = f (windowSet s)}) >> refresh
 
+-- | How much of a window the screen shows.
+data Shown = Whole | Clipped Rect | Hidden
+
 refresh :: X ()
 refresh = do
   relocateFloats
@@ -188,31 +199,51 @@ refresh = do
   let ws = windowSet st
       isFull v = S.member v (fullscreen st)
       floatRect v = M.lookup v (floating st)
-      lays = layouts cfg
       g = gaps cfg
       -- Each screen shows one workspace, laid out in that screen's area.
       onScreen (k, tag) = case (drop k (screens st), M.lookup tag (W.workspaces ws)) of
         ((whole, usable) : _, Just w) ->
           let here = maybe [] W.integrate (W.stack w)
               tiled = [v | v <- here, not (isFull v), floatRect v == Nothing]
-              lay = lays !! (W.layoutIx w `mod` length lays)
+              lay = layoutAt cfg (W.layoutIx w)
               area = shrinkRect g usable
+              input = LayoutInput
+                { masterRatio = ratio st
+                , focusedWindow = W.focus <$> W.stack w
+                , columnWidth = widthOf cfg st
+                , scrollOffset = M.findWithDefault 0 tag (scrollOffsets st)
+                }
+              (rects, offset) = arrange lay input area tiled
+              -- A scrolling layout's columns can lie partly or wholly off
+              -- the screen: the heart must not draw them on its neighbour.
+              shownOn r = case intersectRect r usable of
+                Nothing -> Hidden
+                Just c | c == r -> Whole
+                       | otherwise -> Clipped c
            in ( here
-              , [(v, H.Tiled, shrinkRect g r) | (v, r) <- arrange lay (ratio st) area tiled]
-                  ++ [(v, H.Floating, r) | v <- here, not (isFull v), Just r <- [floatRect v]]
-                  ++ [(v, H.Fullscreen, whole) | v <- here, isFull v]
+              , [(v, H.Tiled, r', shownOn r') | (v, r) <- rects, let r' = shrinkRect g r]
+                  ++ [(v, H.Floating, r, Whole) | v <- here, not (isFull v), Just r <- [floatRect v]]
+                  ++ [(v, H.Fullscreen, whole, Whole) | v <- here, isFull v]
+              , (tag, offset)
               )
-        _ -> ([], [])
+        _ -> ([], [], (tag, 0))
       shown = map onScreen (M.toList (W.screenTags ws))
-      wins = concatMap fst shown
-      placed = concatMap snd shown
+      wins = concatMap (\(a, _, _) -> a) shown
+      placed = concatMap (\(_, b, _) -> b) shown
+      offsets = [o | (_, _, o) <- shown]
       counts = [(t, maybe 0 (length . W.integrate) (W.stack w)) | (t, w) <- M.toList (W.workspaces ws)]
+  modifyState $ \s -> s {scrollOffsets = M.union (M.fromList offsets) (scrollOffsets s)}
   io $ do
     -- The mode goes first: it decides the border width the geometry uses.
-    forM_ placed $ \(v, mode, Rect x y w h) -> do
+    -- Windows scrolled out of sight are still placed, so they come back
+    -- at their size; the clip goes after the geometry it is relative to.
+    forM_ placed $ \(v, mode, Rect x y w h, how) -> do
       H.setMode v mode
       H.setGeometry v x y w h
-      H.setVisible v True
+      case how of
+        Clipped (Rect cx cy cw ch) -> H.setClip v (Just (cx, cy, cw, ch))
+        _ -> H.setClip v Nothing
+      H.setVisible v (case how of Hidden -> False; _ -> True)
     forM_ (W.allWindows ws \\ wins) $ \v -> H.setVisible v False
     H.focusView (W.peek ws)
     H.setActiveWorkspace (W.current ws)
@@ -220,6 +251,62 @@ refresh = do
     forM_ (M.keys (W.workspaces ws)) $ \t -> H.setWorkspaceUrgent t (t `elem` urgentTags)
     H.setWorkspaceCounts counts
   publishWorkspaces counts
+
+-- | The layout a workspace's layout index stands for.
+layoutAt :: Config -> Int -> Layout
+layoutAt cfg i = let ls = layouts cfg in ls !! (i `mod` length ls)
+
+-- | A column's width in the scrolling layout: set by hand, or the default.
+widthOf :: Config -> WState -> H.ViewId -> Double
+widthOf cfg st v = M.findWithDefault (scrollDefaultWidth cfg) v (columnWidths st)
+
+-- | Put a new window in the stack of workspace @t@ (the current one when
+-- 'Nothing'). Under a scrolling layout it opens right after the focused
+-- column, as in niri; elsewhere above the focused window, as in xmonad.
+insertNew :: Maybe Int -> H.ViewId -> X ()
+insertNew t v = do
+  cfg <- getConfig
+  windows (W.insertWith (layoutScrolls . layoutAt cfg) t v)
+
+-- | Is the current workspace in a scrolling layout?
+scrolling :: X Bool
+scrolling = do
+  cfg <- getConfig
+  layoutScrolls . layoutAt cfg . W.layoutIx . W.currentWorkspace . windowSet <$> getState
+
+setWidth :: H.ViewId -> Double -> X ()
+setWidth v w = modifyState $ \s -> s {columnWidths = M.insert v (max 0.05 (min 1 w)) (columnWidths s)}
+
+-- | Step the focused column to the next of 'scrollWidths', wrapping
+-- (niri's switch-preset-column-width).
+cycleWidth :: X ()
+cycleWidth = withFocused $ \v -> do
+  cfg <- getConfig
+  st <- getState
+  let cur = widthOf cfg st v
+  case scrollWidths cfg of
+    [] -> pure ()
+    presets@(firstW : _) -> do
+      setWidth v (case filter (> cur + 0.01) presets of
+        (next : _) -> next
+        [] -> firstW)
+      modifyState (\s -> s {widthBeforeMax = M.delete v (widthBeforeMax s)})
+      refresh
+
+-- | Make the focused column as wide as the screen, or give it back the
+-- width it had (niri's maximize-column).
+maximizeColumn :: X ()
+maximizeColumn = withFocused $ \v -> do
+  cfg <- getConfig
+  st <- getState
+  case M.lookup v (widthBeforeMax st) of
+    Just old -> do
+      setWidth v old
+      modifyState (\s -> s {widthBeforeMax = M.delete v (widthBeforeMax s)})
+    Nothing -> do
+      modifyState (\s -> s {widthBeforeMax = M.insert v (widthOf cfg st v) (widthBeforeMax s)})
+      setWidth v 1
+  refresh
 
 -- | Floating windows belong to their workspace, not to a screen: when a
 -- workspace is shown on another screen (greedy view, a monitor unplugged),
@@ -358,6 +445,8 @@ forget v = modifyState $ \s ->
     , fullscreen = S.delete v (fullscreen s)
     , scratch = M.filter (/= v) (scratch s)
     , urgent = S.delete v (urgent s)
+    , columnWidths = M.delete v (columnWidths s)
+    , widthBeforeMax = M.delete v (widthBeforeMax s)
     }
 
 -- | A window asks for attention, or (X11) drops the hint. The focused
@@ -453,7 +542,18 @@ jumpToLayout name = do
     Just i -> windows (W.modifyLayout (const i))
     Nothing -> pure ()
 
+-- | Grow or shrink the master area; in a scrolling layout, which has no
+-- master, the focused column instead.
 incRatio :: Double -> X ()
-incRatio d = modifyState (\s -> s {ratio = clamp (ratio s + d)}) >> refresh
+incRatio d = do
+  cols <- scrolling
+  if cols
+    then withFocused $ \v -> do
+      cfg <- getConfig
+      st <- getState
+      setWidth v (widthOf cfg st v + d)
+      modifyState (\s -> s {widthBeforeMax = M.delete v (widthBeforeMax s)})
+      refresh
+    else modifyState (\s -> s {ratio = clamp (ratio s + d)}) >> refresh
   where
     clamp = max 0.1 . min 0.9

@@ -26,7 +26,7 @@ import qualified Whiplash.StackSet as W
 import Whiplash.Toml
 
 builtinLayouts :: [Layout]
-builtinLayouts = [tall, wide, full]
+builtinLayouts = [tall, wide, full, scroll]
 
 -- | Parse TOML text and apply it to the defaults.
 loadSettings :: Config -> String -> IO (Either String Config)
@@ -61,7 +61,7 @@ applySettings base t = case pure base >>= checkKeys "" topKeys t >>= plain >>= r
     topKeys =
       [ "terminal", "mod", "gaps", "border", "layouts", "workspaces", "focus_follows_mouse"
       , "keyboard", "touchpad", "autostart", "keybinds", "outputs", "rules", "scratchpads", "gestures"
-      , "x11", "wayland"
+      , "scroller", "x11", "wayland"
       ]
     plain cfg =
       pure cfg
@@ -77,6 +77,7 @@ applySettings base t = case pure base >>= checkKeys "" topKeys t >>= plain >>= r
         >>= field "touchpad" (touchpadTable (touchpad cfg)) (\v c -> c {touchpad = v})
         >>= field "autostart" (strList "autostart") (\v c -> c {startupHook = mapM_ spawn v})
         >>= field "outputs" outputTable (\v c -> c {outputRules = v})
+        >>= field "scroller" scrollerTable id
     -- After the plain fields: a rule's workspace must exist.
     rules cfg = field "rules" (ruleTable (workspaceTags cfg)) (\v c -> c {windowRules = v}) cfg
     -- Also after the plain fields: actions refer to workspaces and slots.
@@ -232,6 +233,27 @@ touchpadTable tp (VTable t) = do
       Nothing -> Left ("expected one of " ++ intercalate ", " (map fst opts) ++ ", not " ++ show s)
 touchpadTable _ v = Left ("expected a table, got " ++ typeName v)
 
+-- | [scroller] with default_width (a new column's width) and widths (the
+-- steps cycle-width goes through), fractions of the screen's width.
+scrollerTable :: Value -> Result (Config -> Config)
+scrollerTable (VTable t) = do
+  _ <- checkKeys "scroller." ["default_width", "widths"] t ()
+  d <- maybe (Right Nothing) (fmap Just . prefixed "default_width" . fraction) (M.lookup "default_width" t)
+  ws <- maybe (Right Nothing) (fmap Just . prefixed "widths" . fractions) (M.lookup "widths" t)
+  Right $ \c ->
+    c { scrollDefaultWidth = maybe (scrollDefaultWidth c) id d
+      , scrollWidths = maybe (scrollWidths c) id ws
+      }
+  where
+    prefixed name = either (Left . ((name ++ ": ") ++)) Right
+    fraction (VFloat x) | x >= 0.05 && x <= 1 = Right x
+    fraction (VInt 1) = Right 1
+    fraction v = Left ("expected a fraction from 0.05 to 1, got " ++ showValue v)
+    fractions (VArray []) = Left "needs at least one width"
+    fractions (VArray vs) = mapM fraction vs
+    fractions v = Left ("expected an array of fractions, got " ++ typeName v)
+scrollerTable v = Left ("expected a table, got " ++ typeName v)
+
 -- | [scratchpads."term"] with command, and optional app_id (default: the
 -- name), width and height (fractions of the screen, default 0.6).
 scratchpadTable :: Value -> Result [(String, Scratchpad)]
@@ -358,6 +380,7 @@ actionNames =
   , "toggle-float", "fullscreen"
   , "focus-screen next|prev", "move-to-screen next|prev"
   , "toggle-scratchpad <name>", "workspace-next", "workspace-prev"
+  , "cycle-width", "maximize-column"
   ]
 
 parseAction :: Config -> String -> Result (X ())
@@ -389,6 +412,8 @@ parseAction cfg text = case words text of
   ["move-to-screen", dir] -> moveToScreenBy <$> direction dir
   ["toggle-float"] -> Right toggleFloat
   ["fullscreen"] -> Right toggleFullscreen
+  ["cycle-width"] -> Right cycleWidth
+  ["maximize-column"] -> Right maximizeColumn
   ["workspace-next"] -> Right (cycleWorkspace 1)
   ["workspace-prev"] -> Right (cycleWorkspace (-1))
   ["toggle-scratchpad", name]

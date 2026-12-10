@@ -83,6 +83,10 @@ void wh_shutdown(void);
 /* Commands from the brain. */
 void wh_view_set_geometry(wh_view_id id, int x, int y, int width, int height);
 void wh_view_set_visible(wh_view_id id, int visible);
+/* Draw (and take input in) only this part of the view's frame, in layout
+ * coordinates; width or height <= 0 draws all of it. For a scrolling
+ * layout's columns, partly off their screen. Set after the geometry. */
+void wh_view_set_clip(wh_view_id id, int x, int y, int width, int height);
 void wh_view_focus(wh_view_id id); /* 0 clears keyboard focus */
 void wh_view_close(wh_view_id id);
 void wh_view_set_mode(wh_view_id id, int mode); /* enum wh_view_mode */

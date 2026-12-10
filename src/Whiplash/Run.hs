@@ -84,7 +84,7 @@ placeNew app v = do
     ++ maybe "" (const " (rule)") rule)
   dialog <- io (H.wantsFloat v)
   when (maybe dialog id (rule >>= ruleFloat)) (floatCentered v)
-  windows (maybe W.insertUp W.insertOn (rule >>= ruleWorkspace) v)
+  insertNew (rule >>= ruleWorkspace) v
 
 keyMapOf :: Config -> KeyMap
 keyMapOf cfg = M.fromList (keys cfg cfg)
@@ -152,6 +152,9 @@ runSession (Options backend skipHook startupCmd) defaults = do
     , scratch = M.empty
     , urgent = S.empty
     , published = ""
+    , columnWidths = M.empty
+    , widthBeforeMax = M.empty
+    , scrollOffsets = M.empty
     }
   let reloadNow = do
         old <- getConfig

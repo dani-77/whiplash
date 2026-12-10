@@ -47,6 +47,7 @@ module Whiplash.Heart
   , heartShutdown
   , setGeometry
   , setVisible
+  , setClip
   , focusView
   , closeView
   , setBorder
@@ -144,6 +145,8 @@ foreign import ccall unsafe "wh_quit" c_quit :: IO ()
 foreign import ccall unsafe "wh_view_set_geometry" c_set_geometry
   :: Word32 -> CInt -> CInt -> CInt -> CInt -> IO ()
 foreign import ccall unsafe "wh_view_set_visible" c_set_visible :: Word32 -> CInt -> IO ()
+foreign import ccall unsafe "wh_view_set_clip" c_set_clip
+  :: Word32 -> CInt -> CInt -> CInt -> CInt -> IO ()
 foreign import ccall unsafe "wh_view_focus" c_focus :: Word32 -> IO ()
 foreign import ccall unsafe "wh_view_close" c_close :: Word32 -> IO ()
 foreign import ccall unsafe "wh_set_border" c_set_border :: CInt -> Word32 -> Word32 -> IO ()
@@ -321,6 +324,13 @@ setGeometry v x y w h =
 
 setVisible :: ViewId -> Bool -> IO ()
 setVisible v b = c_set_visible v (if b then 1 else 0)
+
+-- | Show only this part (x, y, w, h, layout coordinates) of a view's
+-- frame, or all of it. Set after the geometry it is relative to.
+setClip :: ViewId -> Maybe (Int, Int, Int, Int) -> IO ()
+setClip v Nothing = c_set_clip v 0 0 0 0
+setClip v (Just (x, y, w, h)) =
+  c_set_clip v (fromIntegral x) (fromIntegral y) (fromIntegral w) (fromIntegral h)
 
 -- | Focus a view; 'Nothing' clears keyboard focus.
 focusView :: Maybe ViewId -> IO ()

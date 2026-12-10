@@ -12,6 +12,7 @@ module Whiplash.StackSet
   , member
   , insertUp
   , insertOn
+  , insertWith
   , delete
   , focusUp
   , focusDown
@@ -83,17 +84,29 @@ member a = elem a . allWindows
 
 -- | New windows go above the focused one and take focus, like xmonad.
 insertUp :: Eq a => a -> StackSet l a -> StackSet l a
-insertUp a s
-  | member a s = s
-  | otherwise = modifyCurrent (insertWs a) s
+insertUp = insertWith (const False) Nothing
 
 -- | Put a new window on workspace @t@ without moving focus there (like
 -- xmonad's doShift). On the current workspace it is just 'insertUp'.
 insertOn :: Eq a => Int -> a -> StackSet l a -> StackSet l a
-insertOn t a s
+insertOn t = insertWith (const False) (Just t)
+
+-- | Put a new window on workspace @t@ (the current one when 'Nothing'),
+-- where it becomes that workspace's focused window; focus moves only
+-- when it is the current workspace. @after@ is asked with the
+-- workspace's layout whether the window goes after the focused one
+-- (a scrolling layout's next column) instead of before it.
+insertWith :: Eq a => (l -> Bool) -> Maybe Int -> a -> StackSet l a -> StackSet l a
+insertWith after mt a s
   | member a s = s
-  | t == current s || not (M.member t (workspaces s)) = insertUp a s
-  | otherwise = s {workspaces = M.adjust (insertWs a) t (workspaces s)}
+  | otherwise = s {workspaces = M.adjust ins t (workspaces s)}
+  where
+    t = case mt of
+      Just t' | M.member t' (workspaces s) -> t'
+      _ -> current s
+    ins w = w {stack = Just (maybe (Stack [] a []) (place (after (layoutIx w))) (stack w))}
+    place True (Stack u f d) = Stack (f : u) a d
+    place False (Stack u f d) = Stack u a (f : d)
 
 insertWs :: a -> Workspace l a -> Workspace l a
 insertWs a w = w {stack = Just (maybe (Stack [] a []) (\(Stack u f d) -> Stack u a (f : d)) (stack w))}

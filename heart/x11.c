@@ -15,7 +15,12 @@
 #include <xcb/xcb.h>
 #include <xcb/xcb_icccm.h>
 #include <xcb/randr.h>
+#include <xcb/shape.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
+
+struct x11_rect {
+	int x, y, width, height;
+};
 
 struct x11_view {
 	struct x11_view *next;
@@ -26,6 +31,11 @@ struct x11_view {
 	unsigned pending_unmaps;
 	int natural_width, natural_height;
 	char *app_id;
+	/* The outer rectangle last given, and the part of it shown (a SHAPE
+	 * bounding region) when clipped is set. */
+	struct x11_rect geometry;
+	bool clipped;
+	struct x11_rect clip;
 };
 
 struct x11_workspace {
@@ -33,10 +43,6 @@ struct x11_workspace {
 	char *name;
 	uint32_t window_count;
 	bool urgent;
-};
-
-struct x11_rect {
-	int x, y, width, height;
 };
 
 struct x11_output {
@@ -809,9 +815,15 @@ static void unmanage(xcb_window_t id, bool destroyed) {
 	if (id == x11.focused) {
 		x11.focused = XCB_NONE;
 	}
+	bool clipped = view->clipped;
 	free(view->app_id);
 	free(view);
 	if (!destroyed) {
+		if (clipped) {
+			/* The client may map the window again: give it back whole. */
+			xcb_shape_mask(x11.connection, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING,
+				id, 0, 0, XCB_PIXMAP_NONE);
+		}
 		uint32_t mask = XCB_EVENT_MASK_NO_EVENT;
 		xcb_change_window_attributes(x11.connection, id, XCB_CW_EVENT_MASK, &mask);
 		ungrab_focus_clicks(id);
@@ -967,7 +979,7 @@ static void state_request(const xcb_client_message_event_t *message) {
 	}
 }
 
-static void configure_view(const struct x11_view *view, struct x11_rect rect);
+static void configure_view(struct x11_view *view, struct x11_rect rect);
 
 static bool begin_drag(const xcb_button_press_event_t *button) {
 	struct x11_view *view = find_view(button->child);
@@ -1390,8 +1402,9 @@ void wh_x11_set_mode(wh_view_id id, int mode) {
 	}
 }
 
-static void configure_view(const struct x11_view *view, struct x11_rect rect) {
+static void configure_view(struct x11_view *view, struct x11_rect rect) {
 	int border = view->mode == WH_VIEW_FULLSCREEN ? 0 : x11.border_width;
+	view->geometry = rect;
 	uint32_t values[] = {rect.x, rect.y, rect.width > border * 2 ? rect.width - border * 2 : 1,
 		rect.height > border * 2 ? rect.height - border * 2 : 1, border};
 	xcb_configure_window(x11.connection, view->id, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y |
@@ -1403,6 +1416,34 @@ void wh_x11_set_geometry(wh_view_id id, int x, int y, int width, int height) {
 	if (view && x11.drag.id != id) {
 		configure_view(view, (struct x11_rect){x, y, width, height});
 	}
+}
+
+/* A SHAPE bounding region is relative to the inside of the border, which
+ * lies at negative coordinates; it also limits where the window takes input. */
+static void apply_clip(struct x11_view *view) {
+	if (!view->clipped) {
+		xcb_shape_mask(x11.connection, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING,
+			view->id, 0, 0, XCB_PIXMAP_NONE);
+		return;
+	}
+	int border = view->mode == WH_VIEW_FULLSCREEN ? 0 : x11.border_width;
+	xcb_rectangle_t rect = {
+		view->clip.x - view->geometry.x - border, view->clip.y - view->geometry.y - border,
+		view->clip.width, view->clip.height,
+	};
+	xcb_shape_rectangles(x11.connection, XCB_SHAPE_SO_SET, XCB_SHAPE_SK_BOUNDING,
+		XCB_CLIP_ORDERING_UNSORTED, view->id, 0, 0, 1, &rect);
+}
+
+void wh_x11_set_clip(wh_view_id id, int x, int y, int width, int height) {
+	struct x11_view *view = find_view(id);
+	bool clipped = width > 0 && height > 0;
+	if (!view || (!clipped && !view->clipped)) {
+		return;
+	}
+	view->clipped = clipped;
+	view->clip = (struct x11_rect){x, y, width, height};
+	apply_clip(view);
 }
 
 void wh_x11_set_visible(wh_view_id id, int visible) {

@@ -64,8 +64,9 @@ applyToHeart backend cfg = do
   when (backend == H.X11) $ do
     H.setFocusFollowsMouse (focusFollowsMouse cfg)
     H.setSwipesEnabled (not (null (gestures cfg)))
+  -- Positions apply on both backends; scale only on Wayland.
+  H.setOutputRules (outputRules cfg)
   when (backend == H.Wayland) $ do
-    H.setOutputRules (outputRules cfg)
     let kb = keyboard cfg
     H.setKeyboard (kbLayout kb) (kbVariant kb) (kbOptions kb) (kbRepeatRate kb) (kbRepeatDelay kb)
   let tp = touchpad cfg
@@ -170,7 +171,7 @@ runSession (Options backend skipHook startupCmd) defaults = do
               writeIORef keyRef bindings
               installBindings bindings
               applyToHeart backend cfg
-              when (backend == H.Wayland) H.applyOutputRules
+              H.applyOutputRules
               hPutStrLn stderr ("whiplash: reloaded " ++ path)
             refresh
       env = XEnv cfgRef keyRef stRef reloadNow

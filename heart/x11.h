@@ -32,6 +32,9 @@ void wh_x11_set_mode(wh_view_id id, int mode);
 void wh_x11_set_geometry(wh_view_id id, int x, int y, int width, int height);
 void wh_x11_set_visible(wh_view_id id, int visible);
 void wh_x11_set_clip(wh_view_id id, int x, int y, int width, int height);
+void wh_x11_apply_output_rules(void);
+/* From heart.c: the [outputs] position for a connector, if a rule sets one. */
+int wh_output_rule_position(const char *name, int *x, int *y);
 void wh_x11_focus(wh_view_id id);
 void wh_x11_close(wh_view_id id);
 const char *wh_x11_app_id(wh_view_id id);

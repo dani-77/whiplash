@@ -1303,7 +1303,26 @@ void wh_output_rule_add(const char *name, float scale, int x, int y, int has_pos
 }
 
 /* Re-apply the rules to every output (after a config reload). */
+int wh_output_rule_position(const char *name, int *x, int *y) {
+	if (server.output_rules.next == NULL) {
+		return 0;
+	}
+	struct wh_output_rule *rule;
+	wl_list_for_each(rule, &server.output_rules, link) {
+		if (rule->has_position && strcmp(rule->name, name) == 0) {
+			*x = rule->x;
+			*y = rule->y;
+			return 1;
+		}
+	}
+	return 0;
+}
+
 void wh_output_rules_apply(void) {
+	if (backend == WH_BACKEND_X11) {
+		wh_x11_apply_output_rules();
+		return;
+	}
 	if (server.outputs.next == NULL) {
 		return;
 	}

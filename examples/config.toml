@@ -50,6 +50,8 @@ autostart = [
 
 # Per-output scale and position, by connector name (see wlr-randr or the
 # log). Outputs without an entry use scale 1, placed left to right.
+# On X11 only the position applies, and names come from xrandr (an HDMI
+# port can be HDMI-A-0 there and HDMI-A-1 on Wayland).
 # [outputs."eDP-1"]
 # scale = 1.25
 # position = [0, 0]

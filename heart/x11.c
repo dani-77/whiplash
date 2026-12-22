@@ -1638,8 +1638,10 @@ int wh_x11_output_info(int index, int *out) {
 
 void wh_x11_set_border(int width, uint32_t focused, uint32_t normal) {
 	x11.border_width = width < 0 ? 0 : width > UINT16_MAX / 2 ? UINT16_MAX / 2 : width;
-	x11.focused_border = focused >> 8;
-	x11.normal_border = normal >> 8;
+	/* The top byte is alpha on 32-bit visuals. Left at zero, a compositing
+	 * manager adds the border color to whatever is behind the window. */
+	x11.focused_border = 0xff000000 | focused >> 8;
+	x11.normal_border = 0xff000000 | normal >> 8;
 }
 
 static enum x11_stack_layer view_layer(const struct x11_view *view) {
